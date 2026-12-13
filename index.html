@@ -1,0 +1,231 @@
+
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inventario del restaurante</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;background:#f3f5f4;color:#202923;font:16px Arial,sans-serif}
+    main{max-width:760px;margin:auto;padding:18px}
+    h1{font-size:25px;margin:8px 0}
+    h2{font-size:19px;margin:0 0 14px}
+    .muted{color:#69736c;font-size:13px}
+    .panel{background:white;border-radius:14px;padding:17px;margin:15px 0;box-shadow:0 2px 9px #0000000c}
+    input,button{width:100%;padding:13px;border-radius:9px;font-size:16px}
+    input{border:1px solid #ccd4ce;margin:5px 0 11px;background:white}
+    button{border:0;background:#176b48;color:white;font-weight:bold;margin:5px 0;cursor:pointer}
+    button.secondary{background:#e8eee9;color:#20563d}
+    button.danger{background:#a83232}
+    .tabs{display:flex;gap:7px;flex-wrap:wrap}
+    .tabs button{flex:1;min-width:90px}
+    .product{border-top:1px solid #e6eae7;padding:13px 0}
+    .product strong{font-size:17px}
+    .numbers{display:flex;justify-content:space-between;gap:10px;margin:8px 0}
+    .numbers span{background:#f0f4f1;padding:8px;border-radius:8px;flex:1;font-size:13px}
+    .warning{color:#a33;font-weight:bold}
+    .good{color:#176b48;font-weight:bold}
+    .hidden{display:none!important}
+    .row{display:flex;gap:8px}
+    .row>*{flex:1;min-width:0}
+    #message{padding:10px;border-radius:8px;background:#fff3d9;margin:10px 0;white-space:pre-wrap}
+  </style>
+</head>
+<body>
+<main>
+  <h1>📦 Inventario del restaurante</h1>
+  <p class="muted">Control de existencias y entregas</p>
+  <div id="message" class="hidden"></div>
+
+  <section id="login" class="panel">
+    <h2>Acceso</h2>
+    <label>Correo electrónico</label>
+    <input id="email" type="email" autocomplete="email" placeholder="Tu correo">
+    <label>Contraseña</label>
+    <input id="password" type="password" autocomplete="current-password" placeholder="Tu contraseña">
+    <button onclick="signIn()">Entrar</button>
+    <button class="secondary" onclick="signUp()">Crear cuenta</button>
+    <p class="muted">Usa la misma cuenta cada vez que entres.</p>
+  </section>
+
+  <section id="app" class="hidden">
+    <div class="row">
+      <div><p class="muted" id="who"></p></div>
+      <div><button class="secondary" onclick="signOut()">Cerrar sesión</button></div>
+    </div>
+    <div class="tabs">
+      <button onclick="showTab('stock')">Inventario</button>
+      <button onclick="showTab('add')">Añadir producto</button>
+      <button onclick="showTab('history')">Entregas</button>
+    </div>
+
+    <section id="stock" class="panel">
+      <h2>Mi inventario</h2>
+      <input id="filter" placeholder="Buscar producto..." oninput="renderProducts()">
+      <div id="products">Cargando...</div>
+    </section>
+
+    <section id="add" class="panel hidden">
+      <h2 id="formTitle">Nuevo producto</h2>
+      <input id="pname" placeholder="Nombre del producto">
+      <input id="unit" placeholder="Unidad (kg, litros, unidades...)">
+      <label>Stock deseado</label>
+      <input id="desired" type="number" min="0" step="0.01" placeholder="Ej. 10">
+      <label>Stock actual</label>
+      <input id="current" type="number" min="0" step="0.01" placeholder="Ej. 4">
+      <button onclick="saveProduct()">Guardar producto</button>
+      <button class="secondary" onclick="resetForm()">Cancelar</button>
+    </section>
+
+    <section id="history" class="panel hidden">
+      <h2>Historial de entregas</h2>
+      <div id="deliveries">Cargando...</div>
+    </section>
+  </section>
+</main>
+
+<script>
+const SUPABASE_URL = "https://miobpfeeavzcxgtsdzzc.supabase.co";
+const SUPABASE_KEY = "sb_publishable_g-xBAwn_bygH4a6mRZloEg_lOOQyCe_";
+const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+let products = [];
+let editingId = null;
+
+function message(text){
+  const el=document.getElementById('message');
+  el.textContent=text;
+  el.classList.remove('hidden');
+}
+function clearMessage(){
+  document.getElementById('message').classList.add('hidden');
+}
+async function signUp(){
+  clearMessage();
+  const email=document.getElementById('email').value.trim();
+  const password=document.getElementById('password').value;
+  if(!email||password.length<6){message('Escribe tu correo y una contraseña de al menos 6 caracteres.');return;}
+  const {data,error}=await db.auth.signUp({email,password});
+  if(error){message(error.message);return;}
+  message(data.session?'Cuenta creada. Ya puedes entrar.':'Cuenta creada. Revisa tu correo para confirmar el registro y después inicia sesión.');
+}
+async function signIn(){
+  clearMessage();
+  const email=document.getElementById('email').value.trim();
+  const password=document.getElementById('password').value;
+  const {error}=await db.auth.signInWithPassword({email,password});
+  if(error){message(error.message);return;}
+  await startApp();
+}
+async function signOut(){
+  await db.auth.signOut();
+  document.getElementById('app').classList.add('hidden');
+  document.getElementById('login').classList.remove('hidden');
+}
+async function startApp(){
+  const {data:{user}}=await db.auth.getUser();
+  if(!user)return;
+  document.getElementById('login').classList.add('hidden');
+  document.getElementById('app').classList.remove('hidden');
+  document.getElementById('who').textContent=user.email;
+  await loadProducts();
+  await loadDeliveries();
+}
+function showTab(tab){
+  ['stock','add','history'].forEach(id=>document.getElementById(id).classList.toggle('hidden',id!==tab));
+}
+async function loadProducts(){
+  const {data,error}=await db.from('productos').select('*').order('nombre');
+  if(error){message(error.message);return;}
+  products=data||[];
+  renderProducts();
+}
+function renderProducts(){
+  const query=(document.getElementById('filter').value||'').toLowerCase();
+  const list=products.filter(p=>p.nombre.toLowerCase().includes(query));
+  const el=document.getElementById('products');
+  if(!list.length){el.textContent='Todavía no hay productos. Añade el primero.';return;}
+  el.innerHTML='';
+  list.forEach(p=>{
+    const diff=Math.max(0,Number(p.stock_deseado)-Number(p.stock_actual));
+    const div=document.createElement('div');
+    div.className='product';
+    const title=document.createElement('strong');
+    title.textContent=p.nombre;
+    const numbers=document.createElement('div');
+    numbers.className='numbers';
+    [[`Actual: ${p.stock_actual} ${p.unidad}`, ''],[`Deseado: ${p.stock_deseado} ${p.unidad}`,''],[`Por pedir: ${diff} ${p.unidad}`,diff>0?'warning':'good']].forEach(([t,c])=>{
+      const s=document.createElement('span');s.textContent=t;if(c)s.className=c;numbers.appendChild(s);
+    });
+    const edit=document.createElement('button');edit.className='secondary';edit.textContent='Editar';edit.onclick=()=>editProduct(p.id);
+    const del=document.createElement('button');del.className='danger';del.textContent='Eliminar';del.onclick=()=>deleteProduct(p.id);
+    const delivery=document.createElement('button');delivery.textContent='Registrar entrega';delivery.onclick=()=>receive(p.id);
+    div.append(title,numbers,edit,del,delivery);
+    el.appendChild(div);
+  });
+}
+function resetForm(){
+  editingId=null;
+  ['pname','unit','desired','current'].forEach(id=>document.getElementById(id).value='');
+  document.getElementById('formTitle').textContent='Nuevo producto';
+}
+function editProduct(id){
+  const p=products.find(x=>x.id===id);if(!p)return;
+  editingId=id;
+  document.getElementById('pname').value=p.nombre;
+  document.getElementById('unit').value=p.unidad;
+  document.getElementById('desired').value=p.stock_deseado;
+  document.getElementById('current').value=p.stock_actual;
+  document.getElementById('formTitle').textContent='Editar producto';
+  showTab('add');
+}
+async function saveProduct(){
+  const nombre=document.getElementById('pname').value.trim();
+  const unidad=document.getElementById('unit').value.trim();
+  const stock_deseado=Number(document.getElementById('desired').value);
+  const stock_actual=Number(document.getElementById('current').value);
+  if(!nombre||!unidad||!Number.isFinite(stock_deseado)||!Number.isFinite(stock_actual)||stock_deseado<0||stock_actual<0){message('Revisa el nombre, la unidad y las cantidades.');return;}
+  const values={nombre,unidad,stock_deseado,stock_actual};
+  const result=editingId?await db.from('productos').update(values).eq('id',editingId):await db.from('productos').insert(values);
+  if(result.error){message(result.error.message);return;}
+  resetForm();await loadProducts();showTab('stock');message('Producto guardado.');
+}
+async function deleteProduct(id){
+  if(!confirm('¿Seguro que quieres eliminar este producto? No se podrá si tiene entregas registradas.'))return;
+  const {error}=await db.from('productos').delete().eq('id',id);
+  if(error){message(error.message);return;}
+  await loadProducts();message('Producto eliminado.');
+}
+async function receive(id){
+  const p=products.find(x=>x.id===id);if(!p)return;
+  const answer=prompt(`¿Cuánto has recibido de ${p.nombre} (${p.unidad})?`);
+  if(answer===null)return;
+  const amount=Number(answer);
+  if(!Number.isFinite(amount)||amount<=0){message('La cantidad debe ser mayor que cero.');return;}
+  const {error}=await db.rpc('registrar_entrega',{p_producto_id:id,p_cantidad:amount});
+  if(error){message(error.message);return;}
+  await loadProducts();await loadDeliveries();message('Entrega registrada y stock actualizado.');
+}
+async function loadDeliveries(){
+  const {data,error}=await db.from('entregas').select('id,cantidad,fecha,productos(nombre,unidad)').order('fecha',{ascending:false}).limit(100);
+  if(error){document.getElementById('deliveries').textContent=error.message;return;}
+  const el=document.getElementById('deliveries');el.innerHTML='';
+  if(!data.length){el.textContent='Todavía no hay entregas registradas.';return;}
+  data.forEach(d=>{
+    const div=document.createElement('div');div.className='product';
+    const name=d.productos?.nombre||'Producto';
+    div.textContent=`${new Date(d.fecha).toLocaleString('es-ES')} — ${name}: +${d.cantidad} ${d.productos?.unidad||''}`;
+    el.appendChild(div);
+  });
+}
+db.auth.onAuthStateChange((event,session)=>{
+  if(session)setTimeout(()=>startApp(),0);
+});
+(async()=>{
+  const {data:{session}}=await db.auth.getSession();
+  if(session)await startApp();
+})();
+</script>
+</body>
+</html>
